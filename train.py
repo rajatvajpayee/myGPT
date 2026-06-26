@@ -11,7 +11,7 @@ from tqdm import tqdm
 
 block_size = 8 
 batch_size = 32
-n_epochs = 10000
+n_epochs = 5000
 lr= 1e-3
 n_embed = 128
 
@@ -20,7 +20,6 @@ with open('input.txt', 'r', encoding='utf-8') as f:
 
 chars = sorted(list(set(text)))
 vocab_size = len(chars)
-vocab_size,''.join(chars)
 
 stoi = { ch:i for i,ch in enumerate(chars) }
 itos = { i:ch for i,ch in enumerate(chars) }
@@ -44,15 +43,46 @@ def get_batch(split):
     return x,y
 
 
+class Head(nn.Module):
+    """Single head of self attention"""
+    def __init__(self, head_size, vocab_size=vocab_size, n_embed=n_embed):
+        super().__init__()
+        self.key = nn.Linear(n_embed,head_size,bias=False)
+        self.value = nn.Linear(n_embed,head_size,bias=False)
+        self.query = nn.Linear(n_embed,head_size,bias=False)
+        self.W0 = nn.Linear(head_size, n_embed)
+
+    def forward(self,x):
+        B,T,C = x.shape
+        k = self.key(x)
+        v = self.value(x)
+        q = self.query(x)
+
+        wei = (C ** -0.5) * (q @ k.transpose(-2,-1))
+        tril = torch.tril(torch.ones(T,T))
+        wei = torch.masked_fill(wei, tril==0, float('-inf'))
+        wei = F.softmax(wei, dim = -1)
+        attn = wei @ v # B,T,head_size
+        out = self.W0(attn) #B, T, vocab_size
+        return out 
+
+
 class BigramLangugageModel(nn.Module):
     def __init__(self, n_embed, vocab_size=vocab_size):
         super().__init__()
         self.token_embedding_table = nn.Embedding(vocab_size, n_embed)
+        self.position_embeddings = nn.Embedding(block_size, n_embed)
+        self.head = Head(n_embed)
         self.lm_head = nn.Linear(n_embed, vocab_size)
 
     def forward(self, idx, target=None):
-        tokens = self.token_embedding_table(idx)
-        logits = self.lm_head(tokens)
+        B,T = idx.shape 
+        poss = torch.arange(T)
+        tokens = self.token_embedding_table(idx) # 
+        pos = self.position_embeddings(poss)
+        z = tokens + pos
+        z = self.head(z)
+        logits = self.lm_head(z)
         if target is None:
             loss = None 
         else:
@@ -62,8 +92,9 @@ class BigramLangugageModel(nn.Module):
             loss = F.cross_entropy(logits,targets)
         return logits,loss
 
-    def generate(self, idx, max_new_tokens=100):
+    def generate(self, idx, max_new_tokens=100, block_size = block_size):
         for _ in range(max_new_tokens):
+            idx = idx[:,-block_size:]
             logits,loss = self(idx)
             logits = logits[:,-1,:] # Last step .. last element in time direction 
             probs = F.softmax(logits, dim=-1)
@@ -94,10 +125,10 @@ for epoch in range(n_epochs):
             print(f"Epoch {epoch+1}/{n_epochs} : Train Loss : {loss.item():.4f} | Val Loss : {loss_val.item():.4f}")
         
     
-
-
-plt.figure()
-plt.plot(train_loss)
-plt.plot(val_loss)
-plt.show()
+with torch.no_grad():
+    print(decode(model.generate(idx = torch.zeros((1, 1), dtype=torch.long), max_new_tokens=500)[0].tolist()))
+# plt.figure()
+# plt.plot(train_loss)
+# plt.plot(val_loss)
+# plt.show()
 
