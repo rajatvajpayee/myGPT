@@ -16,8 +16,11 @@ block_size = 8
 batch_size = 32
 n_epochs = 8000
 lr= 1e-3
-n_embed = 128
+n_embed = 64
 
+device = 'mps' if torch.backends.mps.is_available() else 'cpu'
+device = 'cpu'
+print(f"Using Device : {device}")
 with open('input.txt', 'r', encoding='utf-8') as f:
     text = f.read()
 
@@ -69,8 +72,8 @@ class Head(nn.Module):
         q = self.query(x)
 
         wei = (C ** -0.5) * (q @ k.transpose(-2,-1))
-        tril = torch.tril(torch.ones(T,T))
-        wei = torch.masked_fill(wei, tril==0, float('-inf'))
+        tril = torch.tril(torch.ones(T,T)).to(device)
+        wei = torch.masked_fill(wei, tril==0, float('-inf')).to(device)
         wei = F.softmax(wei, dim = -1)
         attn = wei @ v # B,T,head_size
         # out = self.W0(attn) #B, T, vocab_size
@@ -86,6 +89,18 @@ class MultiHeadAttention(nn.Module):
             h(x) for h in self.mheads
         ], dim = -1)
 
+class Block(nn.Module):
+    def __init__(self, n_embeds, n_heads):
+        super().__init__()
+        head_size = n_embeds//n_heads
+        self.sa = MultiHeadAttention(n_heads, head_size)
+        self.ffwd = FFN(n_embed)
+
+    def forward(self,x ):
+        x = self.sa(x)
+        x = self.ffwd(x)
+        return x 
+
 class BigramLangugageModel(nn.Module):
     def __init__(self, n_embed, vocab_size=vocab_size):
         super().__init__()
@@ -95,15 +110,19 @@ class BigramLangugageModel(nn.Module):
         self.head = MultiHeadAttention(4, n_embed//4)
         self.lm_head = nn.Linear(n_embed, vocab_size)
         self.ffwd = FFN(n_embed)
+        self.block = nn.Sequential(
+            Block(n_embed, n_heads = 4),
+            Block(n_embed, n_heads = 4),
+            Block(n_embed, n_heads = 4),
+        )
 
     def forward(self, idx, target=None):
         B,T = idx.shape 
-        poss = torch.arange(T)
+        poss = torch.arange(T, device=idx.device)
         tokens = self.token_embedding_table(idx) # 
         pos = self.position_embeddings(poss)
         z = tokens + pos
-        z = self.head(z)
-        z = self.ffwd(z)
+        z = self.block(z)
         logits = self.lm_head(z)
         if target is None:
             loss = None 
@@ -126,7 +145,7 @@ class BigramLangugageModel(nn.Module):
 
 
 # Optimizer 
-model = BigramLangugageModel(n_embed)
+model = BigramLangugageModel(n_embed).to(device)
 optimizer = torch.optim.AdamW(model.parameters(), lr)
 
 
@@ -134,6 +153,8 @@ train_loss = []
 val_loss = []
 for epoch in range(n_epochs):
     xb,yb = get_batch('train')
+    xb = xb.to(device)
+    yb = yb.to(device)
     optimizer.zero_grad(set_to_none=True)
     logits,loss = model(xb,yb)
     loss.backward()
@@ -141,6 +162,8 @@ for epoch in range(n_epochs):
     if epoch % 1000 == 0:
         with torch.no_grad():
             vb,yb = get_batch('test')
+            vb = vb.to(device) 
+            yb = yb.to(device)
             logits_val, loss_val = model(vb,yb)
             val_loss.append(loss_val.item())
             train_loss.append(loss.item())
