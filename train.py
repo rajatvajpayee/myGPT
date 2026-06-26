@@ -50,8 +50,9 @@ class FFN(nn.Module):
     def __init__(self, n_embed):
         super().__init__()
         self.net = nn.Sequential(
-            nn.Linear(n_embed,n_embed),
+            nn.Linear(n_embed,4*n_embed),
             nn.ReLU(),
+            nn.Linear(4*n_embed,n_embed),
         )
     def forward(self,x):
         return self.net(x)
@@ -83,11 +84,15 @@ class MultiHeadAttention(nn.Module):
     def __init__(self,num_heads, head_size):
         super().__init__()
         self.mheads = nn.ModuleList([Head(head_size) for _ in range(num_heads)])
+        self.projection = nn.Linear(n_embed, n_embed)
 
     def forward(self,x):
-        return torch.cat ([
+        out =  torch.cat ([
             h(x) for h in self.mheads
-        ], dim = -1)
+        ], dim = -1) # B,T,n_embed
+        out = self.projection(out)
+        return out
+
 
 class Block(nn.Module):
     def __init__(self, n_embeds, n_heads):
@@ -95,10 +100,12 @@ class Block(nn.Module):
         head_size = n_embeds//n_heads
         self.sa = MultiHeadAttention(n_heads, head_size)
         self.ffwd = FFN(n_embed)
+        self.ln1 = nn.LayerNorm(n_embed)
+        self.ln2 = nn.LayerNorm(n_embed)
 
     def forward(self,x ):
-        x = self.sa(x)
-        x = self.ffwd(x)
+        x = x + self.sa(self.ln1(x))
+        x = x + self.ffwd(self.ln2(x))
         return x 
 
 class BigramLangugageModel(nn.Module):
@@ -114,6 +121,7 @@ class BigramLangugageModel(nn.Module):
             Block(n_embed, n_heads = 4),
             Block(n_embed, n_heads = 4),
             Block(n_embed, n_heads = 4),
+            nn.LayerNorm(n_embed),
         )
 
     def forward(self, idx, target=None):
