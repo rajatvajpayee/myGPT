@@ -1,6 +1,9 @@
 
 # Embeddings 
 from secrets import token_bytes
+from turtle import forward
+
+from requests import head
 import torch
 import torch.nn as nn 
 from torch.nn import functional as F
@@ -40,6 +43,15 @@ def get_batch(split):
 
     return x,y
 
+class FFN(nn.Module):
+    def __init__(self, n_embed):
+        super().__init__()
+        self.net = nn.Sequential(
+            nn.Linear(n_embed,n_embed),
+            nn.ReLU(),
+        )
+    def forward(self,x):
+        return self.net(x)
 
 class Head(nn.Module):
     """Single head of self attention"""
@@ -82,6 +94,7 @@ class BigramLangugageModel(nn.Module):
         # self.head = Head(n_embed)
         self.head = MultiHeadAttention(4, n_embed//4)
         self.lm_head = nn.Linear(n_embed, vocab_size)
+        self.ffwd = FFN(n_embed)
 
     def forward(self, idx, target=None):
         B,T = idx.shape 
@@ -90,6 +103,7 @@ class BigramLangugageModel(nn.Module):
         pos = self.position_embeddings(poss)
         z = tokens + pos
         z = self.head(z)
+        z = self.ffwd(z)
         logits = self.lm_head(z)
         if target is None:
             loss = None 
