@@ -11,7 +11,7 @@ from tqdm import tqdm
 
 block_size = 8 
 batch_size = 32
-n_epochs = 5000
+n_epochs = 8000
 lr= 1e-3
 n_embed = 128
 
@@ -27,8 +27,6 @@ encode = lambda s: [stoi[c] for c in s] # encoder: take a string, output a list 
 decode = lambda l: ''.join([itos[i] for i in l]) # decoder: take a list of integers, output a string
 
 data = torch.tensor(encode(text), dtype = torch.long)
-data.shape, data.dtype
-# train and test plsi t
 
 n_train = int(0.9* len(data))
 train = data[:n_train]
@@ -63,16 +61,26 @@ class Head(nn.Module):
         wei = torch.masked_fill(wei, tril==0, float('-inf'))
         wei = F.softmax(wei, dim = -1)
         attn = wei @ v # B,T,head_size
-        out = self.W0(attn) #B, T, vocab_size
-        return out 
+        # out = self.W0(attn) #B, T, vocab_size
+        return attn 
 
+class MultiHeadAttention(nn.Module):
+    def __init__(self,num_heads, head_size):
+        super().__init__()
+        self.mheads = nn.ModuleList([Head(head_size) for _ in range(num_heads)])
+
+    def forward(self,x):
+        return torch.cat ([
+            h(x) for h in self.mheads
+        ], dim = -1)
 
 class BigramLangugageModel(nn.Module):
     def __init__(self, n_embed, vocab_size=vocab_size):
         super().__init__()
         self.token_embedding_table = nn.Embedding(vocab_size, n_embed)
         self.position_embeddings = nn.Embedding(block_size, n_embed)
-        self.head = Head(n_embed)
+        # self.head = Head(n_embed)
+        self.head = MultiHeadAttention(4, n_embed//4)
         self.lm_head = nn.Linear(n_embed, vocab_size)
 
     def forward(self, idx, target=None):
@@ -126,7 +134,15 @@ for epoch in range(n_epochs):
         
     
 with torch.no_grad():
-    print(decode(model.generate(idx = torch.zeros((1, 1), dtype=torch.long), max_new_tokens=500)[0].tolist()))
+    start = "Execute all things; for no kind of traffic "
+    sample = torch.tensor(encode(start))
+    sample = sample.view(1,-1)
+
+    print(type(sample))
+    print(sample.shape)
+    # sample = torch.randint(1,10,(4,30))
+
+    print(decode(model.generate(idx = sample, max_new_tokens=500)[0].tolist()))
 # plt.figure()
 # plt.plot(train_loss)
 # plt.plot(val_loss)
