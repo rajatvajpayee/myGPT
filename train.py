@@ -13,13 +13,15 @@ from tqdm import tqdm
 
 
 block_size = 8 
-batch_size = 32
-n_epochs = 8000
-lr= 1e-3
-n_embed = 64
+batch_size = 256
+n_epochs = 3000
+lr= 3e-4
+n_embed = 128
+n_heads= 4
+n_layers = 6
+dropout = 0.2
 
 device = 'mps' if torch.backends.mps.is_available() else 'cpu'
-device = 'cpu'
 print(f"Using Device : {device}")
 with open('input.txt', 'r', encoding='utf-8') as f:
     text = f.read()
@@ -53,6 +55,7 @@ class FFN(nn.Module):
             nn.Linear(n_embed,4*n_embed),
             nn.ReLU(),
             nn.Linear(4*n_embed,n_embed),
+            nn.Dropout(dropout),
         )
     def forward(self,x):
         return self.net(x)
@@ -65,6 +68,7 @@ class Head(nn.Module):
         self.value = nn.Linear(n_embed,head_size,bias=False)
         self.query = nn.Linear(n_embed,head_size,bias=False)
         self.W0 = nn.Linear(head_size, n_embed)
+        self.do = nn.Dropout(dropout)
 
     def forward(self,x):
         B,T,C = x.shape
@@ -76,6 +80,7 @@ class Head(nn.Module):
         tril = torch.tril(torch.ones(T,T)).to(device)
         wei = torch.masked_fill(wei, tril==0, float('-inf')).to(device)
         wei = F.softmax(wei, dim = -1)
+        wei = self.do(wei)
         attn = wei @ v # B,T,head_size
         # out = self.W0(attn) #B, T, vocab_size
         return attn 
@@ -85,12 +90,14 @@ class MultiHeadAttention(nn.Module):
         super().__init__()
         self.mheads = nn.ModuleList([Head(head_size) for _ in range(num_heads)])
         self.projection = nn.Linear(n_embed, n_embed)
+        self.do = nn.Dropout(dropout)
 
     def forward(self,x):
         out =  torch.cat ([
             h(x) for h in self.mheads
         ], dim = -1) # B,T,n_embed
         out = self.projection(out)
+        out = self.do(out)
         return out
 
 
@@ -117,12 +124,13 @@ class BigramLangugageModel(nn.Module):
         self.head = MultiHeadAttention(4, n_embed//4)
         self.lm_head = nn.Linear(n_embed, vocab_size)
         self.ffwd = FFN(n_embed)
-        self.block = nn.Sequential(
-            Block(n_embed, n_heads = 4),
-            Block(n_embed, n_heads = 4),
-            Block(n_embed, n_heads = 4),
-            nn.LayerNorm(n_embed),
-        )
+        # self.block = nn.Sequential(
+        #     Block(n_embed, n_heads = 4),
+        #     Block(n_embed, n_heads = 4),
+        #     Block(n_embed, n_heads = 4),
+        # )
+        self.block = nn.Sequential(*[Block(n_embed, n_heads) for _ in range(n_layers)])
+        self.last_ln = nn.LayerNorm(n_embed)
 
     def forward(self, idx, target=None):
         B,T = idx.shape 
@@ -131,6 +139,7 @@ class BigramLangugageModel(nn.Module):
         pos = self.position_embeddings(poss)
         z = tokens + pos
         z = self.block(z)
+        z = self.last_ln(z)
         logits = self.lm_head(z)
         if target is None:
             loss = None 
@@ -154,12 +163,14 @@ class BigramLangugageModel(nn.Module):
 
 # Optimizer 
 model = BigramLangugageModel(n_embed).to(device)
+total_params = sum(p.numel() for p in model.parameters())
+print(f"Total Parameters: {total_params:,}")
 optimizer = torch.optim.AdamW(model.parameters(), lr)
 
 
 train_loss = []
 val_loss = []
-for epoch in range(n_epochs):
+for epoch in tqdm(range(n_epochs)):
     xb,yb = get_batch('train')
     xb = xb.to(device)
     yb = yb.to(device)
@@ -175,21 +186,17 @@ for epoch in range(n_epochs):
             logits_val, loss_val = model(vb,yb)
             val_loss.append(loss_val.item())
             train_loss.append(loss.item())
-            print(f"Epoch {epoch+1}/{n_epochs} : Train Loss : {loss.item():.4f} | Val Loss : {loss_val.item():.4f}")
+            tqdm.write(f"Epoch {epoch+1}/{n_epochs} : Train Loss : {loss.item():.4f} | Val Loss : {loss_val.item():.4f}")
         
     
 with torch.no_grad():
     start = "Execute all things; for no kind of traffic "
     sample = torch.tensor(encode(start))
-    sample = sample.view(1,-1)
-
-    print(type(sample))
-    print(sample.shape)
-    # sample = torch.randint(1,10,(4,30))
+    sample = sample.view(1,-1).to(device)
 
     print(decode(model.generate(idx = sample, max_new_tokens=500)[0].tolist()))
-# plt.figure()
-# plt.plot(train_loss)
-# plt.plot(val_loss)
-# plt.show()
+plt.figure()
+plt.plot(train_loss)
+plt.plot(val_loss)
+plt.show()
 
